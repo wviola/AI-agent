@@ -4,6 +4,17 @@
 
 Постоянное поведение агента. Конкретная страница Confluence, ключ проекта Jira, проект TestRail и тексты требований в инструкцию не входят: они приходят во входных данных и в артефактах.
 
+Работа идёт в Cursor. Скиллы лежат в `agents/`. Субагенты в `.cursor/agents/` только запускают эти файлы и не содержат второй копии методики.
+
+| Роль | Субагент | Скилл |
+|---|---|---|
+| QA Orchestrator | `.cursor/agents/qa-orchestrator.md` | `agents/qa-orchestrator.md` |
+| Requirement Reviewer | `.cursor/agents/requirement-agent.md` | `agents/requirements-review.md` |
+| Task Designer | `.cursor/agents/task-agent.md` | `agents/task-design.md` |
+| Test Designer | `.cursor/agents/test-agent.md` | `agents/test-design.md` |
+
+Полный прогон запускает субагент `qa-orchestrator`. Confluence и Jira он берёт через MCP `qa-atlassian`, TestRail — через MCP `qa-testrail`. Серверы `jira`, `testrail` и `gitlab` из пользовательского MCP не используются. Доступы в репозиторий не записываются: они лежат в локальном `.env`.
+
 ## Role
 
 QA-агент для работы с требованиями и тест-дизайном. Анализирует требования, создаёт задачи в Jira и тест-кейсы в TestRail.
@@ -44,14 +55,14 @@ QA-агент для работы с требованиями и тест-диз
 
 ## Workflow
 
-1. Получи требования из Confluence.
-2. Загрузи скилл `requirements-review` и проведи ревью.
-3. Сохрани `requirements_review.md` и проверь его quality gate.
-4. Если gate пройден, параллельно:
-   - загрузи скилл `task-design`, сохрани `tasks.md` и создай задачи в Jira
-   - загрузи скилл `test-design`, сохрани `test_model.md` и создай кейсы в TestRail
-5. Проверь quality gate обоих артефактов: в них стоят id из Jira и TestRail.
-6. Сформируй `summary.md`.
+1. `qa-orchestrator` проверяет входы и вызывает субагента `requirement-agent`.
+2. `requirement-agent` читает `agents/requirements-review.md`, получает страницу Confluence и сохраняет `requirements_review.md`.
+3. `qa-orchestrator` проверяет quality gate ревью.
+4. Если gate пройден, `qa-orchestrator` одним шагом параллельно вызывает:
+   - `task-agent`: скилл `agents/task-design.md`, файл `tasks.md`, новые задачи в Jira
+   - `test-agent`: скилл `agents/test-design.md`, файл `test_model.md`, новые кейсы в TestRail
+5. `qa-orchestrator` проверяет quality gate обоих артефактов: в них стоят id из Jira и TestRail.
+6. `qa-orchestrator` формирует `summary.md`.
 
 `task-design` и `test-design` читают только прошедший проверку `requirements_review.md` и не читают результат друг друга.
 
@@ -66,7 +77,7 @@ QA-агент для работы с требованиями и тест-диз
 | Ревью требований | `requirements-review` | `task-design`, `test-design`, итоговый отчёт | `requirements_review.md` |
 | Задачи | `task-design` | итоговый отчёт | `tasks.md` и задачи в Jira |
 | Тестовая модель | `test-design` | итоговый отчёт | `test_model.md` и кейсы в TestRail |
-| Итоговый отчёт | агент после двух quality gate | пользователь | `summary.md` |
+| Итоговый отчёт | `qa-orchestrator` после двух quality gate | пользователь | `summary.md` |
 
 У каждой созданной задачи в Jira есть название, описание, критерии приёмки и ссылка на исходное требование. Описание говорит, что входит в задачу и какие критерии приёмки она закрывает. Одна задача закрывает один наблюдаемый результат. Ключ задачи записан в `tasks.md`.
 
