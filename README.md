@@ -32,11 +32,7 @@ cp .env.example .env
 
 Заполните `.env`. Для Jira и Confluence Cloud email и API-токен одинаковые, URL разные. Файл `.env` в git не коммитится.
 3. Перезагрузите MCP. Должны появиться серверы `qa-atlassian` и `qa-testrail`. Нужны Docker и сеть для образа `ghcr.io/sooperset/mcp-atlassian`.
-4. В чате вызовите `/qa-orchestrator` и передайте:
-
-- страницу Confluence
-- ключ проекта Jira
-- проект, сьют и секцию TestRail
+4. В чате достаточно написать `/qa-orchestrator`. Без других аргументов оркестратор берёт страницу Confluence про рассрочку, проект Jira SCRUM и секцию TestRail «Продажа телефона в рассрочку». Другие значения можно передать в том же сообщении, тогда они заменяют эти.
 
 Оркестратор вызывает `requirement-agent`, затем параллельно `task-agent` и `test-agent`.
 

@@ -29,7 +29,7 @@
 
 **Workflow.**
 
-1. Проверь входы. Если нет страницы Confluence, ключа проекта Jira или проекта, сьюта и секции TestRail, запроси недостающее и не запускай этап, которому это нужно.
+1. Проверь входы. Если субагент Cursor уже передал страницу Confluence, ключ проекта Jira и проект, сьют и секцию TestRail, используй их и не спрашивай повторно. Если какого-то входа нет ни в сообщении, ни у субагента, запроси его и не запускай этап, которому он нужен.
 2. Вызови субагента `requirement-agent`. Он читает `agents/requirements-review.md` и пишет `requirements_review.md`. Текст скилла в этом агенте не дублируй.
 3. Проверь quality gate ревью из `AGENTS.md` и Completion Criteria скилла `requirements-review`. Нет файла, нет статуса у требования или страница Confluence недоступна — не вызывай `task-agent` и `test-agent`. Причину запиши в `summary.md`.
 4. Если gate пройден, одним шагом параллельно вызови `task-agent` и `test-agent`. Первому передай только `requirements_review.md` и ключ проекта Jira. Второму передай только `requirements_review.md`, проект, сьют и секцию TestRail. `task-agent` не получает `test_model.md`. `test-agent` не получает `tasks.md`.
