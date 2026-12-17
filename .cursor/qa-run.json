@@ -1,0 +1,14 @@
+{
+  "confluence": {
+    "page_id": "393223",
+    "page_url": "https://qaai1.atlassian.net/wiki/spaces/~7120203efcb4598dd54e51b47e0873f5581448/pages/393223"
+  },
+  "jira": {
+    "project_key": "SCRUM"
+  },
+  "testrail": {
+    "project_id": 2,
+    "suite_id": 6,
+    "section_id": 42
+  }
+}
