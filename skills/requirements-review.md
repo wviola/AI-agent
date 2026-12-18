@@ -1,7 +1,5 @@
 # requirements-review
 
-Версия скилла: 1.1
-
 Скилл ревью требований. Результат — markdown-артефакт. Требования в Confluence не изменяются.
 
 ## Место в процессе
@@ -73,7 +71,6 @@
 
 - Producer: скилл `requirements-review`
 - Consumer: `task-design`, `test-design`, итоговый отчёт агента
-- Version: 1.1
 - Validation: Completion Criteria этого скилла
 - Error handling: если файл не записан или в нём нет статуса у требования, следующие скиллы не запускаются
 
