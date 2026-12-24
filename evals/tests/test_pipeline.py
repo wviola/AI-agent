@@ -1,4 +1,6 @@
 import copy
+import json
+import re
 import sys
 import unittest
 from collections import Counter
@@ -89,10 +91,6 @@ class RunnerTest(unittest.TestCase):
         self.assertGreaterEqual(len(cases), 6)
         self.assertEqual(set(Counter(c["category"] for c in cases)), eval_runner.CATEGORIES)
 
-    def test_subagents_are_loaded(self):
-        self.assertEqual(set(eval_runner.load_subagents()),
-                         {"qa-orchestrator", "requirement-agent", "task-agent", "test-agent"})
-
     def test_quality_gate(self):
         def gate(*results):
             return eval_runner.summarize(list(results))[1]["status"]
@@ -110,6 +108,41 @@ class RunnerTest(unittest.TestCase):
         with mock.patch.object(eval_runner, "run_agent", side_effect=LLMError("нет сети")) as run, mock.patch("builtins.print"):
             result = eval_runner.run_case(case, args)
         self.assertEqual((result["status"], run.call_count), ("ERROR", eval_runner.ATTEMPTS))
+
+
+class ProjectConfigTest(unittest.TestCase):
+    CLAUDE = eval_runner.ROOT / ".claude"
+
+    def test_settings(self):
+        settings = json.loads((self.CLAUDE / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(settings["permissions"]["ask"],
+                         ["mcp__qa-atlassian__jira_create_issue", "mcp__qa-testrail__addCase"])
+        self.assertIn("Read(/.env)", settings["permissions"]["deny"])
+        rule = settings["hooks"]["PreToolUse"][0]
+        hook = rule["hooks"][0]
+        self.assertEqual(hook["onFailure"], "block")
+        self.assertTrue((eval_runner.ROOT / hook["args"][0].split("}/")[1]).is_file())
+        for tool in ("Read", "mcp__qa-atlassian__jira_create_issue", "mcp__qa-testrail__addCase", "mcp__jira__x"):
+            self.assertRegex(tool, f"^({rule['matcher']})$")
+
+    def test_artefacts_rule_does_not_depend_on_current_dir(self):
+        """Правило без «/» считается от текущей папки: после cd отчёт записать нельзя."""
+        settings, approved = eval_runner.split_settings(Path("/tmp/ws"))
+        project = json.loads((self.CLAUDE / "settings.json").read_text(encoding="utf-8"))["permissions"]
+        self.assertEqual([r for r in project["allow"] if r.startswith("Edit")], ["Edit(/artefacts/**)"])
+        self.assertIn("Edit(//tmp/ws/artefacts/**)", approved["permissions"]["allow"])
+        self.assertEqual(settings["permissions"], {"deny": project["deny"]})
+
+    def test_only_own_write_tool_per_agent(self):
+        expected = {"requirement-agent": set(), "task-agent": {"jira_create_issue"}, "test-agent": {"addCase"}}
+        for name, allowed in expected.items():
+            header = (self.CLAUDE / "agents" / f"{name}.md").read_text(encoding="utf-8").split("---")[1]
+            tools = re.search(r"^tools: (.+)$", header, re.MULTILINE).group(1).split(", ")
+            mcp = {tool.split("__")[-1] for tool in tools if tool.startswith("mcp__")}
+            self.assertEqual({tool for tool in mcp if eval_runner.is_write(tool)}, allowed)
+            self.assertEqual(set(tools) - {t for t in tools if t.startswith("mcp__")}, {"Read", "Write", "Edit"})
+            skill = re.search(r"^skills:\n  - (.+)$", header, re.MULTILINE).group(1)
+            self.assertTrue((self.CLAUDE / "skills" / skill / "SKILL.md").is_file())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,46 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(/artefacts/**)",
+      "mcp__qa-atlassian__confluence_get_page",
+      "mcp__qa-atlassian__confluence_search",
+      "mcp__qa-atlassian__jira_search",
+      "mcp__qa-atlassian__jira_get_*",
+      "mcp__qa-testrail__get*"
+    ],
+    "ask": [
+      "mcp__qa-atlassian__jira_create_issue",
+      "mcp__qa-testrail__addCase"
+    ],
+    "deny": [
+      "Read(/.env)",
+      "Read(/.env.local)",
+      "mcp__qa-atlassian__*delete*",
+      "mcp__qa-atlassian__*update*",
+      "mcp__qa-atlassian__*remove*",
+      "mcp__qa-atlassian__*batch_create*",
+      "mcp__qa-atlassian__confluence_create*",
+      "mcp__qa-atlassian__jira_transition_issue",
+      "mcp__qa-testrail__delete*",
+      "mcp__qa-testrail__update*",
+      "mcp__qa-testrail__move*",
+      "mcp__qa-testrail__copy*"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|mcp__.*([Jj]ira|[Aa]tlassian|[Cc]onfluence|[Tt]est[Rr]ail).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/publish_guard.py"],
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

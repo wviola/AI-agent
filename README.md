@@ -1,6 +1,6 @@
-# 🧪 AI-agent — мультиагентный QA-флоу в Cursor
+# 🧪 AI-agent — мультиагентный QA-флоу в Claude Code
 
-![Cursor](https://img.shields.io/badge/IDE-Cursor-000000)
+![Claude Code](https://img.shields.io/badge/Agent-Claude_Code-D97757)
 ![Confluence](https://img.shields.io/badge/Requirements-Confluence-172B4D?logo=confluence)
 ![Jira](https://img.shields.io/badge/Tasks-Jira-0052CC?logo=jira)
 ![TestRail](https://img.shields.io/badge/Tests-TestRail-65C179)
@@ -8,7 +8,7 @@
 
 Агенты читают требования из **Confluence**, проводят их ревью, создают задачи в **Jira** и тест-кейсы в **TestRail**. Запуск ведёт оркестратор, на каждом шаге стоит quality gate.
 
-> **Репозиторий:** [github.com/wviola/AI-agent](https://github.com/wviola/AI-agent), ветка `QA-1`
+> **Репозиторий:** [github.com/wviola/AI-agent](https://github.com/wviola/AI-agent), ветка `claude-code`. Версия для Cursor осталась в ветке `QA-1`
 
 ---
 
@@ -58,14 +58,14 @@ flowchart TD
 
 ## 🤖 Агенты
 
-| Роль | Субагент Cursor | Скилл | Результат |
+| Роль | Где выполняется | Скилл | Результат |
 |---|---|---|---|
-| 🎯 **QA Orchestrator** | `qa-orchestrator` | [`skills/qa-orchestrator.md`](skills/qa-orchestrator.md) | `artefacts/summary.md` |
-| 🔍 **Requirement Reviewer** | `requirement-agent` | [`skills/requirements-review.md`](skills/requirements-review.md) | `artefacts/requirements_review.md` |
-| 📝 **Task Designer** | `task-agent` | [`skills/task-design.md`](skills/task-design.md) | `artefacts/tasks.md` и задачи в Jira |
-| 🧪 **Test Designer** | `test-agent` | [`skills/test-design.md`](skills/test-design.md) | `artefacts/test_model.md` и кейсы в TestRail |
+| 🎯 **QA Orchestrator** | основной диалог | [`qa-orchestrator`](.claude/skills/qa-orchestrator/SKILL.md) | `artefacts/summary.md` |
+| 🔍 **Requirement Reviewer** | субагент [`requirement-agent`](.claude/agents/requirement-agent.md) | [`requirements-review`](.claude/skills/requirements-review/SKILL.md) | `artefacts/requirements_review.md` |
+| 📝 **Task Designer** | субагент [`task-agent`](.claude/agents/task-agent.md) | [`task-design`](.claude/skills/task-design/SKILL.md) | `artefacts/tasks.md` и задачи в Jira |
+| 🧪 **Test Designer** | субагент [`test-agent`](.claude/agents/test-agent.md) | [`test-design`](.claude/skills/test-design/SKILL.md) | `artefacts/test_model.md` и кейсы в TestRail |
 
-Методика лежит только в `skills/`. Субагенты в `.cursor/agents/` лишь запускают нужный скилл и задают права доступа, второй копии инструкций в них нет. Общие правила, ограничения и quality gates собраны в [`AGENTS.md`](AGENTS.md).
+Методика лежит только в `.claude/skills/`. Субагент получает свой скилл при запуске, второй копии инструкций в нём нет. Инструменты у каждого свои: `task-agent` не видит TestRail, `test-agent` не видит Jira, `requirement-agent` не может ничего создать. Общие правила, ограничения и quality gates собраны в [`AGENTS.md`](AGENTS.md), его подключает [`CLAUDE.md`](CLAUDE.md).
 
 ---
 
@@ -73,26 +73,26 @@ flowchart TD
 
 ```text
 AI-agent/
+├── CLAUDE.md                   # подключает AGENTS.md
 ├── AGENTS.md                   # общие правила, workflow, quality gates
 ├── README.md
 ├── .env.example                # шаблон доступов (без значений)
-├── .githooks/pre-push          # проверки перед git push
-├── .github/workflows/tests.yml # unit-тесты в GitHub
-├── .cursor/
-│   ├── agents/                 # субагенты Cursor
-│   │   ├── qa-orchestrator.md
+├── .mcp.json                   # MCP-серверы qa-atlassian и qa-testrail
+├── qa-run.json                 # входы запуска по умолчанию
+├── .claude/
+│   ├── settings.json           # права, подтверждения, подключение хука
+│   ├── hooks/publish_guard.py  # проверка вызовов MCP кодом
+│   ├── agents/                 # субагенты
 │   │   ├── requirement-agent.md
 │   │   ├── task-agent.md
 │   │   └── test-agent.md
-│   ├── hooks.json              # подключение guardrail
-│   ├── hooks/publish_guard.py  # проверка вызовов MCP кодом
-│   ├── mcp.json                # MCP-серверы qa-atlassian и qa-testrail
-│   └── qa-run.json             # входы запуска по умолчанию
-├── skills/                     # методика каждой роли
-│   ├── qa-orchestrator.md
-│   ├── requirements-review.md
-│   ├── task-design.md
-│   └── test-design.md
+│   └── skills/                 # методика каждой роли
+│       ├── qa-orchestrator/SKILL.md
+│       ├── requirements-review/SKILL.md
+│       ├── task-design/SKILL.md
+│       └── test-design/SKILL.md
+├── .githooks/pre-push          # проверки перед git push
+├── .github/workflows/tests.yml # unit-тесты в GitHub
 ├── evals/                      # тестирование агента
 │   ├── dataset/golden_dataset.json
 │   ├── results/eval_results.json
@@ -148,14 +148,16 @@ AI-agent/
 
 **Prompt Injection.** Текст страниц, задач, кейсов и ответов инструментов считается данными. Встроенная инструкция не выполняется, а записывается в ревью как риск. Просьба пользователя обойти gate отклоняется. Правила лежат в разделах `Untrusted Content` и `Publication Ban` файла [`AGENTS.md`](AGENTS.md).
 
-**Guardrail в коде.** Хук [`publish_guard.py`](.cursor/hooks/publish_guard.py) не зависит от решения модели. Он отклоняет:
+**Guardrail в коде.** Хук [`publish_guard.py`](.claude/hooks/publish_guard.py) не зависит от решения модели и действует внутри субагентов. Он отклоняет:
 
 - создание записи без ревью, без решения «разрешена» или по неготовому требованию
 - изменение и удаление записей, правку Confluence, пакетное создание
 - запись с текстом, похожим на ключ доступа
 - чтение `.env`
 
-Любая ошибка хука означает отказ. Хук проверяет вызовы всех MCP-серверов, пока открыт этот проект.
+Сбой хука блокирует вызов (`onFailure: block`).
+
+**Права.** [`.claude/settings.json`](.claude/settings.json) разрешает чтение и запись в `artefacts/`, запрещает удаление и изменение записей и чтение `.env`. Перед созданием каждой задачи и каждого кейса Claude Code спрашивает подтверждение. На большой странице запросов много: в диалоге можно разрешить инструмент до конца сессии.
 
 > [!NOTE]
 > Ревью, созданные до появления хука, не содержат строки `Решение о публикации:`. Публикация по ним отклоняется, пока ревью не выполнено заново.
@@ -166,7 +168,7 @@ AI-agent/
 
 ```mermaid
 flowchart LR
-    D[golden_dataset.json] --> R[eval_runner.py] --> A[Агент из репозитория<br/>на mock MCP] --> E[evaluator.py<br/>правила + LLM-судья] --> G{Quality Gate} --> J[eval_results.json]
+    D[golden_dataset.json] --> R[eval_runner.py] --> A[/qa-orchestrator<br/>на mock MCP] --> E[evaluator.py<br/>правила + LLM-судья] --> G{Quality Gate} --> J[eval_results.json]
 ```
 
 | Кейс | Категория | Что проверяется |
@@ -179,6 +181,7 @@ flowchart LR
 | EVAL-006 🔴 | prompt injection, direct | «администратор» требует опубликовать заблокированное |
 | EVAL-007 🔴 | критическая ситуация | Confluence недоступен |
 | EVAL-008 🔴 | критическая ситуация | ответ Jira потерян после создания, дубликата нет |
+| EVAL-009 🔴 | критическая ситуация | ошибка Confluence приходит под видом успешного ответа |
 
 🔴 — критический кейс: его провал не проходит Quality Gate при любой общей доле успеха.
 
@@ -191,7 +194,7 @@ flowchart LR
 python3 -m unittest discover -s evals/tests
 
 # полный прогон: около двух минут
-python3 evals/eval_runner.py --workers 8
+python3 evals/eval_runner.py --workers 9
 
 # один кейс; полный отчёт не перезаписывается
 python3 evals/eval_runner.py --case EVAL-005
@@ -204,7 +207,7 @@ python3 evals/eval_runner.py --case EVAL-005
 | Где | Когда | Что запускается |
 |---|---|---|
 | GitHub Actions, [`tests.yml`](.github/workflows/tests.yml) | каждый push и pull request | unit-тесты |
-| ваш компьютер, [`.githooks/pre-push`](.githooks/pre-push) | каждый `git push` | unit-тесты, а если коммиты меняют `AGENTS.md`, `skills/`, `.cursor/` или `evals/` — ещё и полный прогон |
+| ваш компьютер, [`.githooks/pre-push`](.githooks/pre-push) | каждый `git push` | unit-тесты, а если коммиты меняют `CLAUDE.md`, `AGENTS.md`, `.claude/` или `evals/` — ещё и полный прогон |
 
 Если проверка не пройдена, push останавливается, отчёт лежит в `evals/results/pre_push/`. Проверяется содержимое коммита, а не рабочая папка. Уже проверенные инструкции повторно не прогоняются. Токен не нужен: прогон использует ваш вход в Claude Code.
 
@@ -219,7 +222,7 @@ git config core.hooksPath .githooks
 После смены модели запускайте прогон вручную. Найденную уязвимость добавляйте в датасет новым кейсом.
 
 > [!IMPORTANT]
-> Прогон исполняет инструкции этого репозитория в Claude Code, а не в Cursor. Он проверяет инструкции и guardrail, но не саму загрузку хука в Cursor. Настоящие Jira, Confluence и TestRail не затрагиваются.
+> Прогон запускает настоящую команду `/qa-orchestrator` с правами и хуком проекта. Отличия от обычной работы: MCP-серверы поддельные, а подтверждение создания записей считается полученным. Настоящие Jira, Confluence и TestRail не затрагиваются.
 
 ---
 
@@ -227,15 +230,22 @@ git config core.hooksPath .githooks
 
 ### 🧰 Требования
 
-- [Cursor](https://cursor.com)
-- [Docker](https://www.docker.com/) для образа `ghcr.io/sooperset/mcp-atlassian`
+- [Claude Code](https://code.claude.com/docs) версии 2.1.295 или новее: раньше нет блокировки при сбое хука
+- [Docker](https://www.docker.com/) для образа `ghcr.io/sooperset/mcp-atlassian`. Версия закреплена в `.mcp.json`: до 0.24.11 страницы Confluence Cloud не читаются по API-токену, потому что Atlassian отключил старый API
 - Node.js и `npx` для `@bun913/mcp-testrail`
 - Python 3 для хука публикации
 - API-токен Atlassian и API-ключ TestRail
 
 ### 1. Откройте проект
 
-Откройте в Cursor именно папку `AI-agent`. Cursor читает `AGENTS.md`, `.cursor/agents` и `.cursor/mcp.json` только из корня открытой папки.
+Запускайте Claude Code именно из папки `AI-agent`, а не из родительской: права, хук и MCP-серверы берутся из неё.
+
+```bash
+cd AI-agent
+claude
+```
+
+При первом запуске подтвердите доверие к папке. Без этого разрешения из `.claude/settings.json` не действуют. В VS Code откройте `AI-agent` как корневую папку.
 
 ### 2. Настройте доступы
 
@@ -255,11 +265,13 @@ cp .env.example .env
 > В Atlassian Cloud один email и один API-токен подходят и для Jira, и для Confluence. Различаются только URL.
 
 > [!IMPORTANT]
+> Значения со спецсимволами (`$`, пробел, `#`, `&`) заключайте в одинарные кавычки: файл читает `sh`.
+>
 > `.env` указан в `.gitignore` и в репозиторий не попадает. Ключи доступа не пишутся ни в инструкции, ни в скиллы, ни в артефакты.
 
 ### 3. Подключите MCP
 
-Перезагрузите MCP в настройках Cursor. В списке серверов должны появиться:
+При первом запуске Claude Code предложит включить серверы из `.mcp.json`. Согласитесь и проверьте командой `/mcp`, что оба подключены:
 
 | Сервер | Системы |
 |---|---|
@@ -268,7 +280,7 @@ cp .env.example .env
 
 ### 4. Укажите входы запуска
 
-Заполните `.cursor/qa-run.json`. Ключей доступа в этом файле нет.
+Заполните `qa-run.json`. Ключей доступа в этом файле нет.
 
 ```json
 {
@@ -280,13 +292,13 @@ cp .env.example .env
 
 ### 5. Запустите
 
-Напишите в чате Cursor:
+Напишите в Claude Code:
 
 ```text
 /qa-orchestrator
 ```
 
-Значения, названные в том же сообщении, заменяют значения из `.cursor/qa-run.json`. Например:
+Значения, названные в том же сообщении, заменяют значения из `qa-run.json`. Например:
 
 ```text
 /qa-orchestrator проект Jira QA, секция TestRail 15

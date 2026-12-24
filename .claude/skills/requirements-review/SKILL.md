@@ -1,3 +1,9 @@
+---
+name: requirements-review
+description: Методика ревью требований из Confluence. Используется субагентом requirement-agent.
+user-invocable: false
+---
+
 # requirements-review
 
 Скилл ревью требований. Результат — markdown-артефакт. Требования в Confluence не изменяются.

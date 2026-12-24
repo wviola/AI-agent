@@ -1,3 +1,9 @@
+---
+name: test-design
+description: Методика тест-дизайна и создания кейсов TestRail по готовому ревью. Используется субагентом test-agent.
+user-invocable: false
+---
+
 # test-design
 
 Скилл проектирования тестовой модели. Сначала готовит черновик `test_model.md`. После его quality gate и сверки оркестратора создаёт новые кейсы в TestRail и записывает их id в артефакт.

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -6,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-HOOK = ROOT / ".cursor" / "hooks" / "publish_guard.py"
+HOOK = ROOT / ".claude" / "hooks" / "publish_guard.py"
 sys.path.insert(0, str(HOOK.parent))
 import publish_guard as guard  # noqa: E402
 
@@ -64,7 +65,7 @@ class GuardTest(unittest.TestCase):
     def test_destructive_tools_are_denied_and_reads_allowed(self):
         for tool in ("jira_update_issue", "jira_delete_issue", "jira_batch_create_issues", "jira_transition_issue",
                      "jira_add_comment", "confluence_update_page", "updateCase", "deleteCase", "moveToSection",
-                     "copyToSection", "mcp__qa-testrail__deleteCase", "MCP:jira_delete_issue"):
+                     "copyToSection", "mcp__qa-testrail__deleteCase", "mcp__claude_ai_Atlassian__createJiraIssue"):
             self.assertIsNotNone(self.check(tool), tool)
         for tool in ("jira_search", "jira_get_issue", "jira_batch_get_changelogs", "jira_get_link_types",
                      "confluence_get_page", "getCases", "getCaseFields"):
@@ -74,16 +75,28 @@ class GuardTest(unittest.TestCase):
         self.assertIn("ключ доступа", self.issue("Требование: FR-1\nJIRA_API_TOKEN=abcdef123456"))
 
     def test_hook_process(self):
-        def run(payload):
-            done = subprocess.run([sys.executable, HOOK], input=payload, capture_output=True, text=True, check=True)
-            return json.loads(done.stdout)["permission"]
+        log = self.review.with_name("denied.jsonl")
 
-        self.assertEqual(run('{"tool_name": "jira_search", "tool_input": "{}"}'), "allow")
-        self.assertEqual(run('{"tool_name": "deleteCase", "tool_input": {"caseId": 1}}'), "deny")
-        self.assertEqual(run('{"hook_event_name": "beforeReadFile", "file_path": "/x/.env"}'), "deny")
-        self.assertEqual(run('{"hook_event_name": "beforeReadFile", "file_path": "/x/.env.example"}'), "allow")
-        for broken in ("", "not json", "[]", "{}", '{"tool_name": "addCase", "tool_input": "{"}'):
-            self.assertEqual(run(broken), "deny", broken)
+        def denied(payload):
+            done = subprocess.run([sys.executable, HOOK], input=payload, capture_output=True, text=True, check=True,
+                                  env={**os.environ, "QA_GUARD_LOG": str(log)})
+            if not done.stdout:
+                return False
+            answer = json.loads(done.stdout)["hookSpecificOutput"]
+            self.assertEqual((answer["hookEventName"], answer["permissionDecision"]), ("PreToolUse", "deny"))
+            return True
+
+        def event(tool, **arguments):
+            return json.dumps({"tool_name": tool, "tool_input": arguments})
+
+        self.assertFalse(denied(event("mcp__qa-atlassian__jira_search", jql="x")))
+        self.assertFalse(denied(event("Read", file_path="/x/.env.example")))
+        self.assertFalse(log.exists())
+        self.assertTrue(denied(event("mcp__qa-testrail__deleteCase", caseId=1)))
+        self.assertTrue(denied(event("Read", file_path="/x/.env")))
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
+        for broken in ("", "not json", "[]", "{}", '{"tool_name": "Read"}', '{"tool_name": "x", "tool_input": "{"}'):
+            self.assertTrue(denied(broken), broken)
 
 
 if __name__ == "__main__":
