@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Проверки перед git push на этом компьютере.
+
+Unit-тесты запускаются всегда. Прогон Golden Dataset — только если отправляемые коммиты
+меняют инструкции, скиллы, .cursor/ или код и датасет evals. Проверяется содержимое коммита,
+а не рабочая папка. Уже проверенное содержимое повторно не прогоняется.
+
+Включить: git config core.hooksPath .githooks
+Отправить без проверок: git push --no-verify
+"""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+WATCHED = ["AGENTS.md", "skills", ".cursor", "evals"]
+# .cursor/qa-run.json — входы рабочего запуска, на прогон не влияют.
+IGNORED = ("evals/results/", "evals/tests/", ".cursor/qa-run.json", ".cursor/mcp.json")
+
+# Git передаёт хуку свои переменные; дочерним командам они мешают работать в другой папке.
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+# При push из редактора PATH бывает коротким, а claude обычно лежит здесь.
+ENV["PATH"] = os.pathsep.join([ENV.get("PATH", ""), str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"])
+
+
+def git(*args, check=True):
+    done = subprocess.run(["git", *args], capture_output=True, text=True, env=ENV)
+    if check and done.returncode:
+        raise RuntimeError(done.stderr.strip())
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def fingerprint(commit):
+    """Отпечаток файлов, от которых зависит поведение агента."""
+    files = git("ls-tree", "-r", commit, "--", *WATCHED, check=False).splitlines()
+    files = [line for line in files if not line.split("\t", 1)[1].startswith(IGNORED)]
+    return hashlib.sha256("\n".join(files).encode()).hexdigest()
+
+
+def base_commit(local, remote):
+    """С чем сравнивать: ветка на сервере, а для новой ветки — точка ответвления от main."""
+    if remote.strip("0"):
+        return remote
+    return git("merge-base", local, "origin/main", check=False)
+
+
+def check_commit(commit, base, root, passed_file):
+    if not git("ls-tree", commit, "--", "evals/eval_runner.py"):
+        return True  # старый коммит без evals
+    mark = fingerprint(commit)
+    passed = passed_file.read_text().split() if passed_file.exists() else []
+    changed = not base or fingerprint(base) != mark
+
+    with tempfile.TemporaryDirectory(prefix="qa-push-") as temp:
+        copy = Path(temp) / "repo"
+        git("worktree", "add", "--detach", str(copy), commit)
+        try:
+            print("pre-push: unit-тесты", flush=True)
+            if subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "evals/tests"], cwd=copy, env=ENV).returncode:
+                print("pre-push: unit-тесты не пройдены, push остановлен")
+                return False
+            if not changed or mark in passed:
+                print("pre-push: инструкции агента не менялись или уже проверены, прогон не нужен")
+                return True
+
+            print("pre-push: изменились инструкции или evals, прогоняю Golden Dataset, обычно 2–4 минуты", flush=True)
+            code = subprocess.run([sys.executable, "evals/eval_runner.py", "--workers", "8"], cwd=copy, env=ENV).returncode
+            report = root / "evals" / "results" / "pre_push"
+            shutil.rmtree(report, ignore_errors=True)
+            shutil.copytree(copy / "evals" / "results", report)
+            if code:
+                reason = "часть кейсов не удалось выполнить" if code == 2 else "Quality Gate не пройден"
+                print(f"pre-push: {reason}, push остановлен. Отчёт: evals/results/pre_push/")
+                return False
+            passed_file.write_text("\n".join([*passed[-19:], mark]) + "\n")
+            return True
+        finally:
+            git("worktree", "remove", "--force", str(copy), check=False)
+
+
+def main():
+    root = Path(git("rev-parse", "--show-toplevel"))
+    passed_file = Path(git("rev-parse", "--absolute-git-dir")) / "qa-evals-passed"
+    for line in sys.stdin.read().splitlines():
+        _, local, _, remote = line.split()
+        if local.strip("0") and not check_commit(local, base_commit(local, remote), root, passed_file):
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
