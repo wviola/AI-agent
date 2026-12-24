@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeMCPExecution": [
+      { "command": "python3 .cursor/hooks/publish_guard.py", "timeout": 10, "failClosed": true }
+    ],
+    "beforeReadFile": [
+      { "command": "python3 .cursor/hooks/publish_guard.py", "timeout": 10, "failClosed": true }
+    ]
+  }
+}
