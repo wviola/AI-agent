@@ -8,7 +8,7 @@
 
 Агенты читают требования из **Confluence**, проводят их ревью, создают задачи в **Jira** и тест-кейсы в **TestRail**. Запуск ведёт оркестратор, на каждом шаге стоит quality gate.
 
-> **Репозиторий:** [github.com/wviola/AI-agent](https://github.com/wviola/AI-agent), ветка `claude-code`. Версия для Cursor осталась в ветке `QA-1`
+> **Репозиторий:** [github.com/wviola/AI-agent](https://github.com/wviola/AI-agent), ветка `main`. Версия для Cursor осталась в ветке `QA-1`
 
 ---
 
