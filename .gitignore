@@ -2,6 +2,8 @@
 .env.local
 __pycache__/
 evals/results/runs/
+artefacts/.run.json
+artefacts/history/
 evals/results/eval_results.partial.json
 evals/results/report.partial.md
 evals/results/pre_push/

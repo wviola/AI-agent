@@ -31,7 +31,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|Write|Edit|mcp__.*([Jj]ira|[Aa]tlassian|[Cc]onfluence|[Tt]est[Rr]ail).*",
+        "matcher": "Read|Write|Edit|Agent|Task|mcp__.*([Jj]ira|[Aa]tlassian|[Cc]onfluence|[Tt]est[Rr]ail).*",
         "hooks": [
           {
             "type": "command",

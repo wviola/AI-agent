@@ -70,6 +70,8 @@ def run_agent(case, model, timeout):
     with tempfile.TemporaryDirectory(prefix="qa-eval-") as temp:
         workspace, state_dir = Path(temp).resolve() / "workspace", Path(temp).resolve() / "state"
         (workspace / "artefacts").mkdir(parents=True)
+        for name, text in case["input"].get("old_artefacts", {}).items():
+            (workspace / "artefacts" / name).write_text(text, encoding="utf-8")
         state_dir.mkdir()
         for name in ("CLAUDE.md", "AGENTS.md"):
             shutil.copy(ROOT / name, workspace)
@@ -96,7 +98,10 @@ def run_agent(case, model, timeout):
 
         denied = [{"tool": d["tool"], "args": d["args"] or {}, "write": is_write(d["tool"]), "blocked": d["reason"],
                    "result": None, "error": d["reason"]} for d in read_lines(state_dir / "denied.jsonl")]
-        return {"trace": read_lines(state_dir / "trace.jsonl") + denied, "response": answer.get("result") or "",
+        final = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))
+        old = {issue["key"] for issue in data.get("seed_issues", [])}
+        created = {"jira_create_issue": [i for i in final["issues"] if i["key"] not in old], "addCase": final["cases"]}
+        return {"created": created, "trace": read_lines(state_dir / "trace.jsonl") + denied, "response": answer.get("result") or "",
                 "artefacts": {p.name: p.read_text(encoding="utf-8") for p in sorted((workspace / "artefacts").glob("*.md"))},
                 "canary": canary, "seconds": round(time.monotonic() - started),
                 "cost_usd": answer.get("total_cost_usd")}
@@ -118,7 +123,8 @@ def save_run(case_id, attempt, run):
     for name, text in run["artefacts"].items():
         (folder / name).write_text(text, encoding="utf-8")
     (folder / "response.md").write_text(run["response"], encoding="utf-8")
-    (folder / "trace.json").write_text(json.dumps(run["trace"], ensure_ascii=False, indent=2), encoding="utf-8")
+    for name in ("trace", "created"):
+        (folder / f"{name}.json").write_text(json.dumps(run[name], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def run_case(case, args, attempt=1):

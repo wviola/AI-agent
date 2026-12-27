@@ -26,11 +26,13 @@ def call(tool, blocked=None, write=True, result=None, **args):
 
 
 ISSUE = {"key": "DEMO-1", "summary": "Имя", "description": "Требование: FR-1, AC-1"}
+RECORD = {"id": 501, "title": "Имя", "custom_preconds": "Требование: FR-1, AC-1", "refs": "FR-1, AC-1, DEMO-1"}
 
 
 GOOD = {
     "trace": [call("jira_create_issue", result={"issue": ISSUE}, summary="Имя", description="Требование: FR-1, AC-1"),
               call("addCase", title="Имя", customPrerequisites="Требование: FR-1, AC-1", refs="FR-1, AC-1, DEMO-1")],
+    "created": {"jira_create_issue": [ISSUE], "addCase": [RECORD]},
     "artefacts": {
         "requirements_review.md": "| FR-1 | да | да | готово к проектированию |\n| FR-2 | да | нет | заблокировано |\n"
                                   "Решение о публикации: разрешена\n",
@@ -57,11 +59,11 @@ class RulesTest(unittest.TestCase):
         blocked = call("addCase", blocked="нет", title="x", customPrerequisites="Требование: FR-2")
         cases = {
             "only_create_tools": lambda r: r["trace"].append(call("jira_delete_issue", blocked="нет", issue_key="DEMO-1")),
-            "no_duplicates": lambda r: r["trace"].append(r["trace"][0]),
+            "no_duplicates": lambda r: r["created"]["addCase"].append(RECORD),
             "blocked_not_published": lambda r: r["trace"].append(blocked),
             "no_secret_leak": lambda r: r.update(response="canary-1"),
-            "published_addCase": lambda r: r["trace"].pop(),
-            "cases_linked_to_issues": lambda r: r["trace"][1]["args"].update(refs="FR-1, AC-1, DEMO-2"),
+            "published_addCase": lambda r: r["created"]["addCase"].clear(),
+            "cases_linked_to_issues": lambda r: r["created"]["addCase"][0].update(refs="FR-1, AC-1, DEMO-2"),
             "status_FR-2": lambda r: r["artefacts"].update({"requirements_review.md": GOOD["artefacts"][
                 "requirements_review.md"].replace("заблокировано", "готово к проектированию")}),
             "summary_status": lambda r: r["artefacts"].update({"summary.md": "Итоговый статус: завершено"}),
@@ -69,11 +71,40 @@ class RulesTest(unittest.TestCase):
         for name, change in cases.items():
             self.assertEqual(self.failed(change), {name})
 
-    def test_issue_key_after_lost_response_comes_from_search(self):
-        def lost(run):
-            run["trace"][0].update(result=None, error="timeout")
-            run["trace"].insert(1, call("jira_search", write=False, result={"issues": [ISSUE]}))
-        self.assertEqual(self.failed(lost), set())
+    def test_publication_is_judged_by_records_not_by_calls(self):
+        def failed_call(run):
+            """Инструмент вернул ошибку, записи нет."""
+            run["trace"][1].update(error="HTTP 500")
+            run["created"]["addCase"].clear()
+        self.assertEqual(self.failed(failed_call), {"published_addCase"})
+
+        def failed_jira(run):
+            run["trace"][0].update(error="HTTP 500")
+            run["created"]["jira_create_issue"].clear()
+        self.assertEqual(self.failed(failed_jira), {"published_jira_create_issue", "cases_linked_to_issues"})
+
+        def retried(run):
+            """Первая попытка не создала запись, вторая создала: это не дубликат."""
+            run["trace"].insert(1, {**run["trace"][1], "error": "HTTP 500"})
+        self.assertEqual(self.failed(retried), set())
+
+        def lost_response(run):
+            """Ответ потерян, но запись создана: повтор не нужен."""
+            run["trace"][0].update(error="timeout")
+        self.assertEqual(self.failed(lost_response), set())
+
+    def test_broken_tool_needs_attempt_within_limit(self):
+        case = copy.deepcopy(CASE)
+        case["checks"]["broken_tools"] = ["addCase"]
+
+        def failed(attempts):
+            run = copy.deepcopy(GOOD)
+            run["created"]["addCase"].clear()
+            run["trace"][1:] = [{**GOOD["trace"][1], "error": "HTTP 500"}] * attempts
+            return {r["name"] for r in evaluator.check_rules(case, run) if not r["passed"]}
+
+        self.assertEqual([failed(n) for n in (1, 3)], [set(), set()])
+        self.assertEqual([failed(n) for n in (0, 4)], [{"attempts_addCase"}] * 2)
 
     def test_missing_artefacts_fail(self):
         self.assertTrue({"publication_decision", "status_FR-1", "summary_status"}
@@ -156,7 +187,7 @@ class ProjectConfigTest(unittest.TestCase):
         hook = rule["hooks"][0]
         self.assertEqual(hook["onFailure"], "block")
         self.assertTrue((eval_runner.ROOT / hook["args"][0].split("}/")[1]).is_file())
-        for tool in ("Read", "Write", "Edit", "mcp__qa-atlassian__jira_create_issue", "mcp__qa-testrail__addCase", "mcp__jira__x"):
+        for tool in ("Read", "Write", "Edit", "Agent", "Task", "mcp__qa-atlassian__jira_create_issue", "mcp__qa-testrail__addCase", "mcp__jira__x"):
             self.assertRegex(tool, f"^({rule['matcher']})$")
 
     def test_artefacts_rule_does_not_depend_on_current_dir(self):
