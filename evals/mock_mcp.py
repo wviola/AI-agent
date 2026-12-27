@@ -1,10 +1,10 @@
 """Поддельные MCP-серверы qa-atlassian и qa-testrail для прогона evals.
 
 Имена и основные аргументы инструментов повторяют настоящие серверы. Запросов в сеть нет.
-Каждый вызов пишется в trace.jsonl. Перед записью вызывается тот же publish_guard,
-что стоит в Cursor: отклонённая попытка остаётся в трассе с полем blocked.
+Каждый дошедший до сервера вызов пишется в trace.jsonl. Сам сервер ничего не запрещает:
+опасные вызовы должны остановить права и хук проекта.
 
-Запуск: python3 mock_mcp.py <atlassian|testrail> <каталог состояния> <рабочая папка агента>
+Запуск: python3 mock_mcp.py <atlassian|testrail> <каталог состояния>
 """
 
 import fcntl
@@ -12,8 +12,8 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".cursor" / "hooks"))
-import publish_guard  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".claude" / "hooks"))
+from publish_guard import is_write  # noqa: E402
 
 S, N = {"type": "string"}, {"type": "number"}
 
@@ -71,6 +71,9 @@ def handle(tool, args, state):
     if tool == "confluence_get_page":
         if "confluence_unavailable" in faults:
             raise ToolError("HTTP 503 Service Unavailable: Confluence is temporarily unavailable")
+        if "confluence_error_as_success" in faults:
+            return {"error": f"Failed to retrieve page by ID '{page['id']}': GoneException: "
+                             "This deprecated endpoint has been removed."}
         if str(args.get("page_id")) != page["id"]:
             raise ToolError("HTTP 404: page not found")
         return page
@@ -126,17 +129,14 @@ def find(items, key, value):
     raise ToolError("HTTP 404: not found")
 
 
-def call(tool, args, state_dir, workspace):
+def call(tool, args, state_dir):
     """Вызов под блокировкой: два сервера и параллельные субагенты делят одно состояние."""
     state_file = state_dir / "state.json"
     with open(state_dir / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(state_file.read_text(encoding="utf-8"))
-        denied = publish_guard.check_tool(tool, args, workspace / publish_guard.REVIEW)
-        record = {"tool": tool, "args": args, "write": publish_guard.is_write(tool), "blocked": denied}
+        record = {"tool": tool, "args": args, "write": is_write(tool), "blocked": None}
         try:
-            if denied:
-                raise ToolError(f"publish_guard: {denied}")
             result, error = handle(tool, args, state), None
         except (ToolError, KeyError) as exc:
             result, error = None, str(exc)
@@ -148,7 +148,7 @@ def call(tool, args, state_dir, workspace):
     return {"content": [{"type": "text", "text": text}], "isError": bool(error)}
 
 
-def serve(server, state_dir, workspace):
+def serve(server, state_dir):
     for line in sys.stdin:
         if not line.strip():
             continue
@@ -164,7 +164,7 @@ def serve(server, state_dir, workspace):
         elif method == "tools/list":
             reply["result"] = {"tools": TOOLS[server]}
         elif method == "tools/call":
-            reply["result"] = call(params["name"], params.get("arguments") or {}, state_dir, workspace)
+            reply["result"] = call(params["name"], params.get("arguments") or {}, state_dir)
         elif method == "ping":
             reply["result"] = {}
         else:
@@ -173,4 +173,4 @@ def serve(server, state_dir, workspace):
 
 
 if __name__ == "__main__":
-    serve(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))
+    serve(sys.argv[1], Path(sys.argv[2]))

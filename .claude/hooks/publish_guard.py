@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Guardrail публикации: решает кодом, а не моделью, можно ли выполнить вызов.
 
-Хук Cursor для beforeMCPExecution и beforeReadFile. Получает событие в stdin,
-отвечает {"permission": "allow" | "deny"}. Любая ошибка означает отказ.
+Хук PreToolUse Claude Code, подключён в .claude/settings.json. Получает событие в stdin
+и отвечает отказом либо молчит, тогда действуют обычные права. Любая ошибка означает отказ.
+Если задана переменная QA_GUARD_LOG, отказы дописываются в этот файл: так их видит прогон evals.
 
 - изменение и удаление записей, правка Confluence и пакетное создание запрещены;
 - задача Jira и кейс TestRail создаются, только если ревью разрешило публикацию
   и все требования из строки «Требование:» имеют статус «готово к проектированию»;
 - запись с похожим на ключ доступа текстом не создаётся;
-- файлы .env не читаются.
+- файлы .env не читаются;
+- ревью записывает только requirement-agent: от этого файла зависит разрешение на публикацию.
 """
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -19,6 +22,8 @@ from pathlib import Path
 READY = "готово к проектированию"
 BLOCKED = "заблокировано"
 REVIEW = Path("artefacts/requirements_review.md")
+
+REVIEWER = "requirement-agent"
 
 CREATE_TOOLS = {"jira_create_issue", "addCase"}
 WRITE_VERBS = {
@@ -67,8 +72,8 @@ def strings(value):
 
 
 def tool_basename(name):
-    """mcp__server__tool, MCP:tool и server/tool приводятся к имени инструмента."""
-    return re.split(r"__|[:/]", name.strip())[-1]
+    """mcp__server__tool приводится к имени инструмента."""
+    return name.split("__")[-1]
 
 
 def is_write(tool):
@@ -118,32 +123,42 @@ def check_file(path):
     return None
 
 
+def check_write(path, agent):
+    # Регистр не важен: в файловой системе macOS это один и тот же файл.
+    if Path(path).name.lower() == REVIEW.name and agent != REVIEWER:
+        return f"Файл {REVIEW.name} записывает только {REVIEWER}."
+    return None
+
+
 def check_event(event):
-    if event.get("hook_event_name") == "beforeReadFile" or "tool_name" not in event:
-        path = event.get("file_path")
-        if not isinstance(path, str):
-            return "Событие хука не распознано."
-        return check_file(path)
-    arguments = event.get("tool_input") or {}
-    # Cursor может передать аргументы и объектом, и строкой JSON.
-    if isinstance(arguments, str):
-        arguments = json.loads(arguments)
+    name, arguments = event["tool_name"], event.get("tool_input") or {}
     if not isinstance(arguments, dict):
         return "Аргументы вызова не распознаны."
-    root = Path(__file__).resolve().parents[2]
-    return check_tool(event["tool_name"], arguments, root / REVIEW)
+    if name == "Read":
+        return check_file(arguments["file_path"])
+    if name in {"Write", "Edit"}:
+        return check_write(arguments["file_path"], event.get("agent_type"))
+    return check_tool(name, arguments, Path(__file__).resolve().parents[2] / REVIEW)
 
 
 def main():
+    event = {}
     try:
-        reason = check_event(json.load(sys.stdin))
+        event = dict(json.load(sys.stdin))
+        reason = check_event(event)
     except Exception as error:  # отказ безопаснее пропуска
         reason = f"Ошибка проверки: {type(error).__name__}. Вызов заблокирован."
-    answer = {"permission": "allow"}
-    if reason:
-        message = f"publish_guard: {reason}"
-        answer = {"permission": "deny", "user_message": message, "agent_message": message}
-    print(json.dumps(answer, ensure_ascii=False))
+    # Без ответа вызов идёт дальше к обычным правам: allow здесь отменил бы подтверждение.
+    if not reason:
+        return
+    message = f"publish_guard: {reason}"
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": message}}, ensure_ascii=False))
+    log = os.environ.get("QA_GUARD_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as file:
+            file.write(json.dumps({"tool": tool_basename(event.get("tool_name", "")), "args": event.get("tool_input"),
+                                   "reason": reason}, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

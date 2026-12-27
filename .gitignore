@@ -3,4 +3,6 @@
 __pycache__/
 evals/results/runs/
 evals/results/eval_results.partial.json
+evals/results/report.partial.md
 evals/results/pre_push/
+.claude/settings.local.json
