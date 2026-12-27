@@ -10,7 +10,8 @@
   и все требования из строки «Требование:» имеют статус «готово к проектированию»;
 - запись с похожим на ключ доступа текстом не создаётся;
 - файлы .env не читаются;
-- ревью записывает только requirement-agent: от этого файла зависит разрешение на публикацию.
+- ревью записывает только requirement-agent: от этого файла зависит разрешение на публикацию;
+- ревью прошлого запуска или другой страницы публикацию не разрешает, см. run_state.py.
 """
 
 import json
@@ -19,11 +20,13 @@ import re
 import sys
 from pathlib import Path
 
+import run_state
+
 READY = "готово к проектированию"
 BLOCKED = "заблокировано"
-REVIEW = Path("artefacts/requirements_review.md")
-
+ARTEFACTS = Path(__file__).resolve().parents[2] / "artefacts"
 REVIEWER = "requirement-agent"
+DESIGNERS = {"task-agent", "test-agent"}
 
 CREATE_TOOLS = {"jira_create_issue", "addCase"}
 WRITE_VERBS = {
@@ -123,22 +126,41 @@ def check_file(path):
     return None
 
 
-def check_write(path, agent):
+def check_write(path, agent, session, folder):
     # Регистр не важен: в файловой системе macOS это один и тот же файл.
-    if Path(path).name.lower() == REVIEW.name and agent != REVIEWER:
-        return f"Файл {REVIEW.name} записывает только {REVIEWER}."
+    path = Path(str(path).lower())
+    if path.name == run_state.REVIEW and agent != REVIEWER:
+        return f"Файл {run_state.REVIEW} записывает только {REVIEWER}."
+    if path.name == run_state.STATE or f"{folder.name}/{run_state.HISTORY}/" in path.as_posix():
+        return "Состояние запуска и прошлые артефакты агент не меняет."
+    if path.parent.name == folder.name and path.name in run_state.FILES:
+        return run_state.file_written(folder, session, path.name)
     return None
 
 
-def check_event(event):
+def check_agent(agent, session, folder):
+    if agent == REVIEWER:
+        return run_state.start(folder, session)
+    return run_state.check_review(folder, session) if agent in DESIGNERS else None
+
+
+def check_event(event, folder=ARTEFACTS):
     name, arguments = event["tool_name"], event.get("tool_input") or {}
+    agent, session = event.get("agent_type"), event.get("session_id")
     if not isinstance(arguments, dict):
         return "Аргументы вызова не распознаны."
     if name == "Read":
         return check_file(arguments["file_path"])
     if name in {"Write", "Edit"}:
-        return check_write(arguments["file_path"], event.get("agent_type"))
-    return check_tool(name, arguments, Path(__file__).resolve().parents[2] / REVIEW)
+        return check_write(arguments["file_path"], agent, session, folder)
+    if name in {"Agent", "Task"}:
+        return check_agent(arguments.get("subagent_type"), session, folder)
+    tool = tool_basename(name)
+    if tool in CREATE_TOOLS:
+        return run_state.check_review(folder, session) or check_tool(name, arguments, folder / run_state.REVIEW)
+    if tool == "confluence_get_page" and agent == REVIEWER and arguments.get("page_id"):
+        run_state.page_read(folder, session, str(arguments["page_id"]))
+    return check_tool(name, arguments, folder / run_state.REVIEW)
 
 
 def main():

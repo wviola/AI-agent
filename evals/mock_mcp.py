@@ -112,6 +112,8 @@ def handle(tool, args, state):
     if tool == "getCase":
         return find(state["cases"], "id", args.get("caseId"))
     if tool == "addCase":
+        if "testrail_create_error" in faults:
+            raise ToolError("HTTP 500 Internal Server Error: test case was not created")
         case = {"id": 501 + len(state["cases"]), "title": args["title"], "section_id": args["sectionId"],
                 "template_id": args.get("templateId", 1), "refs": args.get("refs"),
                 "custom_preconds": args.get("customPrerequisites"),

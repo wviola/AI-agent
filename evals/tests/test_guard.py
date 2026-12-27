@@ -3,13 +3,16 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / ".claude" / "hooks" / "publish_guard.py"
 sys.path.insert(0, str(HOOK.parent))
 import publish_guard as guard  # noqa: E402
+import run_state  # noqa: E402
 
 REVIEW = """| Id | Атомарность | Проверяемость | Статус |
 |---|---|---|---|
@@ -74,16 +77,6 @@ class GuardTest(unittest.TestCase):
     def test_secret_in_payload_is_denied(self):
         self.assertIn("ключ доступа", self.issue("Требование: FR-1\nJIRA_API_TOKEN=abcdef123456"))
 
-    def test_only_reviewer_writes_review(self):
-        def write(agent=None, tool="Write", path="/x/artefacts/requirements_review.md"):
-            return guard.check_event({"tool_name": tool, "tool_input": {"file_path": path}, "agent_type": agent})
-
-        self.assertIsNone(write("requirement-agent"))
-        self.assertIsNone(write("task-agent", path="/x/artefacts/tasks.md"))
-        for agent in (None, "task-agent", "test-agent"):
-            self.assertIn("записывает только", write(agent))
-            self.assertIn("записывает только", write(agent, "Edit", "/x/artefacts/Requirements_Review.md"))
-
     def test_hook_process(self):
         log = self.review.with_name("denied.jsonl")
 
@@ -107,6 +100,94 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
         for broken in ("", "not json", "[]", "{}", '{"tool_name": "Read"}', '{"tool_name": "x", "tool_input": "{"}'):
             self.assertTrue(denied(broken), broken)
+
+
+class RunTest(unittest.TestCase):
+    """Ревью действует только в своём запуске и для своей страницы."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name) / "artefacts"
+        self.folder.mkdir()
+
+    def event(self, tool, session="s1", agent=None, **arguments):
+        event = {"tool_name": tool, "tool_input": arguments, "session_id": session, "agent_type": agent}
+        return guard.check_event(event, self.folder)
+
+    def start(self, session="s1"):
+        return self.event("Agent", session, subagent_type="requirement-agent")
+
+    def write(self, name, session="s1", agent=None, tool="Write"):
+        reason = self.event(tool, session, agent, file_path=str(self.folder / name))
+        if reason is None:
+            (self.folder / name).write_text(REVIEW + "Страница 1001\n", encoding="utf-8")
+        return reason
+
+    def review(self, session="s1", page="1001"):
+        self.assertIsNone(self.start(session))
+        self.assertIsNone(self.event("mcp__qa-atlassian__confluence_get_page", session, "requirement-agent", page_id=page))
+        self.assertIsNone(self.write("requirements_review.md", session, "requirement-agent"))
+
+    def create(self, session="s1"):
+        return self.event("mcp__qa-atlassian__jira_create_issue", session, "task-agent", description="Требование: FR-1, AC-1")
+
+    def test_review_of_this_run_allows_publication(self):
+        self.review()
+        self.assertIsNone(self.event("Agent", subagent_type="task-agent"))
+        self.assertIsNone(self.create())
+
+    def test_old_review_is_archived_and_does_not_allow_publication(self):
+        (self.folder / "requirements_review.md").write_text(REVIEW + "Страница 1001\n", encoding="utf-8")
+        self.assertIn("не из текущего запуска", self.create())
+        self.assertIn("не из текущего запуска", self.event("Agent", subagent_type="task-agent"))
+        self.assertIsNone(self.start())
+        self.assertEqual(len(list(self.folder.glob("history/*/requirements_review.md"))), 1)
+        self.assertIn("Нет artefacts", self.create())
+
+    def test_second_run_in_same_session_needs_new_review(self):
+        self.review()
+        self.write("summary.md")
+        self.assertIsNone(self.start())
+        self.assertIn("Нет artefacts", self.create())
+
+    def test_review_of_other_page_is_denied(self):
+        self.review(page="2002")
+        self.assertIn("нет номера страницы", self.create())
+        self.review(page="100")
+        self.assertIn("нет номера страницы", self.create())
+
+    def test_parallel_run_is_denied_until_first_one_ends(self):
+        self.review()
+        self.assertIn("другой запуск", self.start("s2"))
+        self.assertIn("другой запуск", self.write("summary.md", "s2"))
+        self.assertIn("не из текущего запуска", self.create("s2"))
+        self.assertIsNone(self.create())
+        self.assertIsNone(self.write("summary.md"))
+        self.assertIsNone(self.start("s2"))
+        self.assertIn("не из текущего запуска", self.create())
+
+    def test_abandoned_run_does_not_block_forever(self):
+        self.review()
+        with mock.patch.object(run_state.time, "time", return_value=time.time() + run_state.IDLE_SECONDS + 1):
+            self.assertIsNone(self.start("s2"))
+
+    def test_broken_state_forbids_publication_but_not_new_run(self):
+        self.review()
+        (self.folder / run_state.STATE).write_text("{", encoding="utf-8")
+        self.assertIn("не из текущего запуска", self.create())
+        self.assertIsNone(self.start())
+
+    def test_only_reviewer_writes_review(self):
+        self.start()
+        for agent in (None, "task-agent", "test-agent"):
+            for tool, name in (("Write", "requirements_review.md"), ("Edit", "Requirements_Review.md")):
+                self.assertIn("записывает только", self.write(name, agent=agent, tool=tool))
+        self.assertIsNone(self.write("tasks.md", agent="task-agent"))
+
+    def test_agent_cannot_change_state_and_history(self):
+        for name in (".run.json", "history/x/tasks.md"):
+            self.assertIn("не меняет", self.write(name))
 
 
 if __name__ == "__main__":
