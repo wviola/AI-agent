@@ -1,6 +1,6 @@
 ---
 name: task-agent
-description: Проектирует задачи по готовому ревью и создаёт новые задачи в Jira. Вызывай после quality gate requirements_review.md, параллельно с test-agent. Не читает тестовую модель и не меняет существующие задачи.
+description: Проектирует задачи по готовому ревью и создаёт новые задачи в Jira. Черновик вызывай после quality gate requirements_review.md параллельно с test-agent, публикацию — до публикации кейсов. Не читает тестовую модель и не меняет существующие задачи.
 tools: Read, Write, Edit, mcp__qa-atlassian__confluence_get_page, mcp__qa-atlassian__jira_search, mcp__qa-atlassian__jira_get_issue, mcp__qa-atlassian__jira_get_project_issue_types, mcp__qa-atlassian__jira_get_create_fields, mcp__qa-atlassian__jira_create_issue
 skills:
   - task-design

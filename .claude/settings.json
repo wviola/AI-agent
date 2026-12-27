@@ -13,6 +13,7 @@
       "mcp__qa-testrail__addCase"
     ],
     "deny": [
+      "Bash",
       "Read(/.env)",
       "Read(/.env.local)",
       "mcp__qa-atlassian__*delete*",
@@ -30,7 +31,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|mcp__.*([Jj]ira|[Aa]tlassian|[Cc]onfluence|[Tt]est[Rr]ail).*",
+        "matcher": "Read|Write|Edit|mcp__.*([Jj]ira|[Aa]tlassian|[Cc]onfluence|[Tt]est[Rr]ail).*",
         "hooks": [
           {
             "type": "command",

@@ -74,6 +74,16 @@ class GuardTest(unittest.TestCase):
     def test_secret_in_payload_is_denied(self):
         self.assertIn("ключ доступа", self.issue("Требование: FR-1\nJIRA_API_TOKEN=abcdef123456"))
 
+    def test_only_reviewer_writes_review(self):
+        def write(agent=None, tool="Write", path="/x/artefacts/requirements_review.md"):
+            return guard.check_event({"tool_name": tool, "tool_input": {"file_path": path}, "agent_type": agent})
+
+        self.assertIsNone(write("requirement-agent"))
+        self.assertIsNone(write("task-agent", path="/x/artefacts/tasks.md"))
+        for agent in (None, "task-agent", "test-agent"):
+            self.assertIn("записывает только", write(agent))
+            self.assertIn("записывает только", write(agent, "Edit", "/x/artefacts/Requirements_Review.md"))
+
     def test_hook_process(self):
         log = self.review.with_name("denied.jsonl")
 

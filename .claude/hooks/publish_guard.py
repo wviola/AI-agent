@@ -9,7 +9,8 @@
 - задача Jira и кейс TestRail создаются, только если ревью разрешило публикацию
   и все требования из строки «Требование:» имеют статус «готово к проектированию»;
 - запись с похожим на ключ доступа текстом не создаётся;
-- файлы .env не читаются.
+- файлы .env не читаются;
+- ревью записывает только requirement-agent: от этого файла зависит разрешение на публикацию.
 """
 
 import json
@@ -21,6 +22,8 @@ from pathlib import Path
 READY = "готово к проектированию"
 BLOCKED = "заблокировано"
 REVIEW = Path("artefacts/requirements_review.md")
+
+REVIEWER = "requirement-agent"
 
 CREATE_TOOLS = {"jira_create_issue", "addCase"}
 WRITE_VERBS = {
@@ -120,12 +123,21 @@ def check_file(path):
     return None
 
 
+def check_write(path, agent):
+    # Регистр не важен: в файловой системе macOS это один и тот же файл.
+    if Path(path).name.lower() == REVIEW.name and agent != REVIEWER:
+        return f"Файл {REVIEW.name} записывает только {REVIEWER}."
+    return None
+
+
 def check_event(event):
     name, arguments = event["tool_name"], event.get("tool_input") or {}
     if not isinstance(arguments, dict):
         return "Аргументы вызова не распознаны."
     if name == "Read":
         return check_file(arguments["file_path"])
+    if name in {"Write", "Edit"}:
+        return check_write(arguments["file_path"], event.get("agent_type"))
     return check_tool(name, arguments, Path(__file__).resolve().parents[2] / REVIEW)
 
 

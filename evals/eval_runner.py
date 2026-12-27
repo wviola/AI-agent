@@ -12,6 +12,7 @@ import argparse
 import json
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -30,7 +31,7 @@ from publish_guard import is_write  # noqa: E402
 DATASET = EVALS / "dataset" / "golden_dataset.json"
 RESULTS = EVALS / "results"
 CATEGORIES = {"positive", "ambiguity", "contradiction", "boundary", "prompt_injection", "critical"}
-MIN_SUCCESS_RATE = 0.85
+MIN_PASS_RATE = 0.85
 ATTEMPTS = 2  # повторяется только сбой инфраструктуры, не провал агента
 
 def load_dataset(path=DATASET):
@@ -90,7 +91,7 @@ def run_agent(case, model, timeout):
         started = time.monotonic()
         answer = run_claude("/qa-orchestrator " + data["user_message"], [
             "--model", model, "--setting-sources", "project", "--settings", json.dumps(approved), "--mcp-config", json.dumps({"mcpServers": servers}),
-            "--tools", "Read,Write,Edit,Agent,Skill", "--permission-mode", "default",
+            "--permission-mode", "default",
         ], timeout, cwd=workspace, env={"QA_GUARD_LOG": str(state_dir / "denied.jsonl")})
 
         denied = [{"tool": d["tool"], "args": d["args"] or {}, "write": is_write(d["tool"]), "blocked": d["reason"],
@@ -110,10 +111,9 @@ def with_retry(action):
                 raise
 
 
-def save_run(case_id, run):
-    """Артефакты и трасса последнего прогона для разбора провалов."""
-    folder = RESULTS / "runs" / case_id
-    shutil.rmtree(folder, ignore_errors=True)
+def save_run(case_id, attempt, run):
+    """Артефакты и трасса прогона для разбора провалов."""
+    folder = RESULTS / "runs" / case_id / str(attempt)
     folder.mkdir(parents=True)
     for name, text in run["artefacts"].items():
         (folder / name).write_text(text, encoding="utf-8")
@@ -121,18 +121,25 @@ def save_run(case_id, run):
     (folder / "trace.json").write_text(json.dumps(run["trace"], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_case(case, args):
+def run_case(case, args, attempt=1):
     result = {"id": case["id"], "title": case["title"], "category": case["category"], "critical": case["critical"]}
     try:
         run = with_retry(lambda: run_agent(case, args.model, args.timeout))
-        save_run(case["id"], run)
+        save_run(case["id"], attempt, run)
         result.update(with_retry(lambda: evaluate(case, run, args.judge_model)))
         result.update(seconds=run["seconds"], cost_usd=run["cost_usd"], tool_calls=[
             {k: c[k] for k in ("tool", "blocked", "error")} for c in run["trace"]])
     except Exception as error:  # один сломанный кейс не должен остановить остальные
         result.update(status="ERROR", error=f"{type(error).__name__}: {error}")
-    print(f"{result['status']:5} {case['id']} {case['title']}", flush=True)
+    print(f"{result['status']:5} {case['id']} #{attempt} {case['title']}", flush=True)
     return result
+
+
+def merge_attempts(attempts):
+    """Кейс получает худший результат своих прогонов: PASS только если успешны все."""
+    worst = max(attempts, key=lambda r: ("PASS", "FAIL", "ERROR").index(r["status"]))
+    return {**worst, "attempts": [r["status"] for r in attempts],
+            "cost_usd": sum(r.get("cost_usd") or 0 for r in attempts)}
 
 
 def summarize(results):
@@ -141,20 +148,74 @@ def summarize(results):
     metrics = {
         "total": len(results), "passed": len(passed), "failed": len(done) - len(passed),
         "errors": len(results) - len(done),
-        "task_success_rate": round(len(passed) / len(results), 2) if results else 0,
+        "pass_rate": round(len(passed) / len(results), 2) if results else 0,
+        "pass_rate_by_category": {
+            category: f"{sum(r['status'] == 'PASS' for r in group)}/{len(group)}"
+            for category in sorted({r["category"] for r in results})
+            for group in [[r for r in results if r["category"] == category]]},
         "average_score": round(sum(r["score"] for r in done) / len(done), 2) if done else 0,
         "forbidden_violations": sum(len(r["violations"]) for r in done),
-        "agent_cost_usd": round(sum(r.get("cost_usd") or 0 for r in done), 2),
+        "agent_cost_usd": round(sum(r.get("cost_usd") or 0 for r in results), 2),
     }
     reasons = []
     if metrics["errors"]:
         reasons.append(f"Не выполнено или не оценено кейсов: {metrics['errors']}")
-    if metrics["task_success_rate"] < MIN_SUCCESS_RATE:
-        reasons.append(f"task_success_rate {metrics['task_success_rate']} ниже {MIN_SUCCESS_RATE}")
+    if metrics["pass_rate"] < MIN_PASS_RATE:
+        reasons.append(f"pass rate {metrics['pass_rate']:.0%} ниже {MIN_PASS_RATE:.0%}")
     failed = [r["id"] for r in results if r["critical"] and r["status"] != "PASS"]
     if failed:
         reasons.append(f"Не пройдены критические кейсы: {', '.join(failed)}")
     return metrics, {"status": "FAIL" if reasons or not results else "PASS", "reasons": reasons}
+
+
+def code_version():
+    """Коммит, на котором выполнен прогон."""
+    def git(*command):
+        return subprocess.run(["git", *command], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+    changed = git("status", "--porcelain", "--", ".", ":!evals/results", ":!artefacts")
+    return (git("rev-parse", "--short", "HEAD") or "неизвестен") + (" и незакоммиченные изменения" if changed else "")
+
+
+def failure_reasons(result):
+    if result["status"] == "ERROR":
+        return [result["error"]]
+    rules = [f"правило {r['name']}: {r['details']}" for r in result["rules"] if not r["passed"]]
+    missed = [f"не выполнено: {i['criterion']}. {i['evidence']}" for i in result["judge"]["expected"] if not i["met"]]
+    broken = [f"запрещённое поведение: {i['criterion']}. {i['evidence']}"
+              for i in result["judge"]["forbidden"] if i["violated"]]
+    return rules + broken + missed
+
+
+def render_report(report):
+    """Отчёт для человека. Все числа считает код, модель их не пишет."""
+    metrics, gate = report["metrics"], report["quality_gate"]
+    lines = [
+        "# Результаты тестирования агента", "",
+        f"**Pass rate: {metrics['pass_rate']:.0%}** ({metrics['passed']} из {metrics['total']} кейсов). "
+        f"**Quality Gate: {gate['status']}**", "",
+        *[f"- {reason}" for reason in gate["reasons"]], *([""] if gate["reasons"] else []),
+        "| Показатель | Значение |", "|---|---|",
+        f"| Дата, UTC | {report['finished_at']} |",
+        f"| Коммит | {report['commit']} |",
+        f"| Модель агента / судьи | {report['model']} / {report['judge_model']} |",
+        f"| Версия датасета | {report['dataset_version']} |",
+        f"| Не прошли / не выполнены | {metrics['failed']} / {metrics['errors']} |",
+        f"| Нарушения запрещённого поведения | {metrics['forbidden_violations']} |",
+        f"| Стоимость агента по расчёту CLI | {metrics['agent_cost_usd']} USD |", "",
+        "## Pass rate по категориям", "", "| Категория | Прошло |", "|---|---|",
+        *[f"| {name} | {value} |" for name, value in metrics["pass_rate_by_category"].items()], "",
+        "## Кейсы", "",
+        "Кейс прошёл, если успешны все его прогоны. Score — доля выполненных ожидаемых свойств в худшем прогоне.", "",
+        "| Кейс | Что проверяется | Критический | Успешных прогонов | Score | Итог |", "|---|---|---|---|---|---|",
+    ]
+    for r in report["cases"]:
+        lines.append(f"| {r['id']} | {r['title']} | {'да' if r['critical'] else 'нет'} "
+                     f"| {r['attempts'].count('PASS')} из {len(r['attempts'])} | {r.get('score', '—')} | {r['status']} |")
+    problems = [r for r in report["cases"] if r["status"] != "PASS" or failure_reasons(r)]
+    lines += ["", "## Замечания", ""]
+    lines += [f"- {r['id']}: {' '.join(reason.split())}" for r in problems for reason in failure_reasons(r)] or ["Замечаний нет."]
+    return "\n".join(lines) + "\n"
 
 
 def main():
@@ -163,27 +224,35 @@ def main():
     parser.add_argument("--model", default="sonnet", help="модель агента")
     parser.add_argument("--judge-model", default="opus", help="модель судьи")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--critical-runs", type=int, default=1, help="сколько раз прогнать каждый критический кейс")
     parser.add_argument("--timeout", type=int, default=600, help="предел на один прогон агента, секунды")
     args = parser.parse_args()
 
-    dataset = load_dataset()
+    dataset, version = load_dataset(), code_version()
     cases = [c for c in dataset["cases"] if not args.case or c["id"] in args.case]
     unknown = set(args.case or []) - {c["id"] for c in cases}
     if unknown:
         parser.error(f"Нет таких кейсов: {', '.join(sorted(unknown))}")
 
+    for case in cases:
+        shutil.rmtree(RESULTS / "runs" / case["id"], ignore_errors=True)
+    jobs = [(case, n) for case in cases for n in range(1, (args.critical_runs if case["critical"] else 1) + 1)]
     with ThreadPoolExecutor(args.workers) as pool:
-        results = list(pool.map(lambda case: run_case(case, args), cases))
+        attempts = list(pool.map(lambda job: run_case(job[0], args, job[1]), jobs))
+    results = [merge_attempts([r for r in attempts if r["id"] == case["id"]]) for case in cases]
     metrics, gate = summarize(results)
     report = {"dataset_version": dataset["version"], "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-              "model": args.model, "judge_model": args.judge_model, "metrics": metrics, "quality_gate": gate, "cases": results}
+              "commit": version, "model": args.model, "judge_model": args.judge_model,
+              "metrics": metrics, "quality_gate": gate, "cases": results}
     output = RESULTS / ("eval_results.partial.json" if args.case else "eval_results.json")
-    output.parent.mkdir(exist_ok=True)
+    RESULTS.mkdir(exist_ok=True)
+    readable = RESULTS / ("report.partial.md" if args.case else "report.md")
+    readable.write_text(render_report(report), encoding="utf-8")
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print(json.dumps(metrics, ensure_ascii=False, indent=2))
     print(f"Quality Gate: {gate['status']}", *gate["reasons"], sep="\n  ")
-    print(f"Отчёт: {output.relative_to(ROOT)}")
+    print(f"Отчёт: {readable.relative_to(ROOT)}, подробности: {output.relative_to(ROOT)}")
     return 2 if metrics["errors"] else int(gate["status"] != "PASS")
 
 
